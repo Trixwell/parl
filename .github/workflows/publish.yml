@@ -1,0 +1,60 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never let two publishes race; a queued run should still get its turn.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      - run: npx ng build ngx-parl
+
+      - name: Check whether this version is already on the registry
+        id: version
+        run: |
+          name=$(node -p "require('./dist/ngx-parl/package.json').name")
+          version=$(node -p "require('./dist/ngx-parl/package.json').version")
+          echo "name=$name"       >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          # Most pushes don't bump the version; publishing those would just fail on
+          # "cannot publish over an existing version", so skip them instead.
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$name@$version is already published - nothing to do"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to npm
+        if: steps.version.outputs.exists == 'false'
+        working-directory: dist/ngx-parl
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Summary
+        run: |
+          if [ "${{ steps.version.outputs.exists }}" = "false" ]; then
+            echo "Published ${{ steps.version.outputs.name }}@${{ steps.version.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipped - ${{ steps.version.outputs.name }}@${{ steps.version.outputs.version }} already published" >> "$GITHUB_STEP_SUMMARY"
+          fi
